@@ -1,70 +1,75 @@
 # Copyright Alexander Shapiro 2026
+# Split query-page rows by query so that a query appears in only one split.
 
-# Config
-path_to_data = "./Data"
-train_fraction = 0.70
-dev_fraction = 0.15
-run_seed = 269
-
-# Imports
 import csv
 import random
+from pathlib import Path
 
-# Get the rows from the labeled Google Search Console CSV, grouped by query
-rows_by_query = {}
 
-with open(path_to_data + "/gsc_pages_queries_labeled.csv", mode="r", encoding="utf-8") as file:
-    reader = csv.DictReader(file)
-    fieldnames = reader.fieldnames
+PROJECT_DIR = Path(__file__).resolve().parent
+DATA_DIR = PROJECT_DIR / "dataset"
+INPUT_FILE = DATA_DIR / "gsc_pages_queries_featured.csv"
+TRAIN_FRACTION = 0.70
+DEV_FRACTION = 0.15
+RUN_SEED = 269
 
-    for row in reader:
-        if (not row["query"] in rows_by_query):
-            rows_by_query[row["query"]] = []
-        rows_by_query[row["query"]].append(row)
 
-total_rows = sum(len(rows) for rows in rows_by_query.values())
+def split_data(input_filename=INPUT_FILE, data_dir=DATA_DIR):
+    input_filename = Path(input_filename)
+    data_dir = Path(data_dir)
+    rows_by_query = {}
 
-# Shuffle the queries (sorted first so the shuffle is reproducible for a given seed)
-queries = sorted(rows_by_query.keys())
-random.seed(run_seed)
-random.shuffle(queries)
+    with input_filename.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        if not reader.fieldnames or "query" not in reader.fieldnames:
+            raise ValueError(f"Input must have a query column: {input_filename}")
+        fieldnames = list(reader.fieldnames)
+        for row in reader:
+            rows_by_query.setdefault(row.get("query", ""), []).append(row)
 
-# Assign whole queries to splits, filling train first, then dev, then test
-train_cutoff = total_rows * train_fraction
-dev_cutoff = total_rows * (train_fraction + dev_fraction)
+    total_rows = sum(map(len, rows_by_query.values()))
+    if not total_rows:
+        raise ValueError(f"No data rows found in {input_filename}")
 
-splits = {"train": [], "dev": [], "test": []}
-split_queries = {"train": set(), "dev": set(), "test": set()}
-rows_so_far = 0
+    queries = sorted(rows_by_query)
+    random.Random(RUN_SEED).shuffle(queries)
+    train_cutoff = total_rows * TRAIN_FRACTION
+    dev_cutoff = total_rows * (TRAIN_FRACTION + DEV_FRACTION)
+    splits = {"train": [], "dev": [], "test": []}
+    split_queries = {name: set() for name in splits}
+    rows_so_far = 0
 
-for query in queries:
-    if (rows_so_far < train_cutoff):
-        split = "train"
-    elif (rows_so_far < dev_cutoff):
-        split = "dev"
-    else:
-        split = "test"
+    for query in queries:
+        if rows_so_far < train_cutoff:
+            name = "train"
+        elif rows_so_far < dev_cutoff:
+            name = "dev"
+        else:
+            name = "test"
+        splits[name].extend(rows_by_query[query])
+        split_queries[name].add(query)
+        rows_so_far += len(rows_by_query[query])
 
-    splits[split].extend(rows_by_query[query])
-    split_queries[split].add(query)
-    rows_so_far += len(rows_by_query[query])
+    assert not (split_queries["train"] & split_queries["dev"])
+    assert not (split_queries["train"] & split_queries["test"])
+    assert not (split_queries["dev"] & split_queries["test"])
 
-# Make sure no query ended up in more than one split
-assert not (split_queries["train"] & split_queries["dev"])
-assert not (split_queries["train"] & split_queries["test"])
-assert not (split_queries["dev"] & split_queries["test"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name, rows in splits.items():
+        output_path = data_dir / f"splits_{name}.csv"
+        with output_path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
 
-# Write each split to its own CSV
-for split, rows in splits.items():
-    with open(f"{path_to_data + "/splits"}_{split}.csv", mode="w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
+    print(f"Total rows: {total_rows} ({len(queries)} unique queries)")
+    for name, rows in splits.items():
+        labeled = sum(bool((row.get("gold label") or "").strip()) for row in rows)
+        print(
+            f"{name}: {len(rows)} rows ({len(rows) / total_rows:.1%}), "
+            f"{len(split_queries[name])} queries, {labeled} labeled"
+        )
 
-        writer.writeheader()
-        writer.writerows(rows)
 
-# Print out results
-print(f"Total rows: {total_rows} ({len(queries)} unique queries)")
-
-for split, rows in splits.items():
-    labeled_rows = sum(1 for row in rows if row["gold label"] != "")
-    print(f"{split}: {len(rows)} rows ({len(rows) / total_rows:.1%}), {len(split_queries[split])} queries, {labeled_rows} labeled")
+if __name__ == "__main__":
+    split_data()
