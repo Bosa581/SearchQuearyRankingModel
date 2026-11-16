@@ -1,0 +1,101 @@
+Anotherpedia ranking model comparison
+Metrics computed on shared original query-page candidates.
+Gold-label coverage:
+  Dev: 42 explicitly judged pairs (42 relevant, 0 non-relevant).
+  Test: 43 explicitly judged pairs (42 relevant, 1 non-relevant).
+
+Summary comparison (MRR / MAP / Precision / Recall / Accuracy; thresholds calibrated on dev)
+| Split | Evaluation labels              | Model MRR / MAP / Precision / Recall / Accuracy | TF-IDF baseline MRR / MAP / Precision / Recall / Accuracy |
+| ----- | ------------------------------ | ----------------------------------------------- | --------------------------------------------------------- |
+| Dev   | gold labels                    | 0.9762 / 0.9762 / N/A / N/A / N/A               | 0.9881 / 0.9881 / N/A / N/A / N/A                         |
+| Dev   | non-gold queries, click labels | 0.9524 / 0.9524 / 0.0150 / 0.6190 / 0.3959      | 0.9762 / 0.9762 / 1.0000 / 0.0476 / 0.9860                |
+| Test  | gold labels                    | 0.9643 / 0.9643 / N/A / N/A / N/A               | 0.9524 / 0.9524 / N/A / N/A / N/A                         |
+| Test  | non-gold queries, click labels | 0.9800 / 0.9800 / 0.0150 / 0.5200 / 0.3948      | 0.9400 / 0.9400 / 0.0000 / 0.0000 / 0.9825                |
+
+Precision, recall, and accuracy use score thresholds selected to maximize F1 on dev, then applied unchanged to dev and test; dev classification scores are calibration results, while test is the held-out check.
+Because gold labels are sparse, gold-label metrics use only explicitly marked gold-labeled examples; rows with blank gold labels are excluded until more judgments are added.
+No gold classification threshold is available because dev has no explicitly non-relevant judgments.
+Click classification includes zero-click queries; clicks are an engagement proxy. Click labels are imbalanced, so accuracy can look high even when recall is poor.
+Gold MRR/MAP ranks against all observed candidates and treats unjudged pages as non-relevant, so these ranking metrics are provisional until more candidates are judged.
+Case definitions:
+  Best cases are queries where the first relevant page is ranked first (rank 1).
+  Worst cases are the largest ranking misses among scorable queries; if all candidates are relevant, a miss may be rank 2/2.
+  Rank X/Y means the first relevant page is at rank X among Y candidate pages; rank 1/1 is a correct first result.
+  The URL shown as 'top page' is what the method ranked first in a miss; 'relevant page' is the first labeled relevant page.
+
+Dev (shared candidates: 1471)
+  Model [gold labels]: MRR = 0.9762 | MAP = 0.9762 | Scored queries = 42
+    Precision / Recall / Accuracy = N/A (insufficient calibration labels)
+  TF-IDF baseline [gold labels]: MRR = 0.9881 | MAP = 0.9881 | Scored queries = 42
+    Precision / Recall / Accuracy = N/A (insufficient calibration labels)
+  Model best cases:
+    Query: "cody rudland" | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/you_are_dead__email_
+    Query: all vouchers balatro | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/vouchers__balatro_.html
+    Query: antonym of antonym | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/antonym.html
+  Model worst cases:
+    Query: baltro stakes | relevant rank: 2/2 | top page: https://anotherpedia.com/html/blue_stake__balatro_
+    Query: pokemon magcargo | relevant rank: 2/2 | top page: https://anotherpedia.com/html/magcargo
+  TF-IDF baseline best cases:
+    Query: "cody rudland" | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/you_are_dead__email_
+    Query: all vouchers balatro | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/vouchers__balatro_.html
+    Query: antonym of antonym | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/antonym.html
+  TF-IDF baseline worst cases:
+    Query: baltro stakes | relevant rank: 2/2 | top page: https://anotherpedia.com/html/blue_stake__balatro_
+    Query: pokemon magcargo | relevant rank: 2/2 | top page: https://anotherpedia.com/html/magcargo
+  Model [non-gold queries, click labels]: MRR = 0.9524 | MAP = 0.9524 | Scored queries = 21
+    Precision = 0.0150 | Recall = 0.6190 | Accuracy = 0.3959 | threshold = 0.26002501 | Judged pairs = 1427
+  TF-IDF baseline [non-gold queries, click labels]: MRR = 0.9762 | MAP = 0.9762 | Scored queries = 21
+    Precision = 1.0000 | Recall = 0.0476 | Accuracy = 0.9860 | threshold = 0.83956409 | Judged pairs = 1427
+  Model best cases:
+    Query: better than wolves wiki | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/better_than_wolves_wiki
+    Query: better than wolves вики | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/better_than_wolves_wiki
+    Query: bits and bops diamond perfect | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/diamond_perfect__bits___bops_
+  Model worst cases:
+    Query: bits and bops flow worms | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worm__disambiguation_
+    Query: flow worms | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worms__bits___bops_
+  TF-IDF baseline best cases:
+    Query: better than wolves wiki | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/better_than_wolves_wiki
+    Query: better than wolves вики | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/better_than_wolves_wiki
+    Query: bits and bops diamond perfect | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/diamond_perfect__bits___bops_
+  TF-IDF baseline worst cases:
+    Query: bits and bops flow worms | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worm__disambiguation_
+    Query: flow worms | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worms__bits___bops_
+
+Test (shared candidates: 1474)
+  Model [gold labels]: MRR = 0.9643 | MAP = 0.9643 | Scored queries = 42
+    Precision / Recall / Accuracy = N/A (insufficient calibration labels)
+  TF-IDF baseline [gold labels]: MRR = 0.9524 | MAP = 0.9524 | Scored queries = 42
+    Precision / Recall / Accuracy = N/A (insufficient calibration labels)
+  Model best cases:
+    Query: 11 22 63 series | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/11_22_63
+    Query: 28 | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/28
+    Query: all stakes balatro | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/stakes__balatro_
+  Model worst cases:
+    Query: balatro ceres | relevant rank: 2/2 | top page: https://anotherpedia.com/html/planet_cards__balatro_.html
+    Query: macargo | relevant rank: 2/2 | top page: https://anotherpedia.com/html/magcargo
+    Query: stakes in balatro | relevant rank: 2/3 | top page: https://anotherpedia.com/html/stakes__balatro_
+  TF-IDF baseline best cases:
+    Query: 11 22 63 series | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/11_22_63
+    Query: 28 | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/28
+    Query: all stakes balatro | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/stakes__balatro_
+  TF-IDF baseline worst cases:
+    Query: macargo | relevant rank: 2/2 | top page: https://anotherpedia.com/html/magcargo
+    Query: stakes in balatro | relevant rank: 2/3 | top page: https://anotherpedia.com/html/stakes__balatro_
+  Model [non-gold queries, click labels]: MRR = 0.9800 | MAP = 0.9800 | Scored queries = 25
+    Precision = 0.0150 | Recall = 0.5200 | Accuracy = 0.3948 | threshold = 0.26002501 | Judged pairs = 1426
+  TF-IDF baseline [non-gold queries, click labels]: MRR = 0.9400 | MAP = 0.9400 | Scored queries = 25
+    Precision = 0.0000 | Recall = 0.0000 | Accuracy = 0.9825 | threshold = 0.83956409 | Judged pairs = 1426
+  Model best cases:
+    Query: ai piss | relevant rank: 1/2 | relevant page: https://anotherpedia.com/html/ai_piss_filter
+    Query: anon snaptic | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/anon__snaptic_
+    Query: balatro hand size | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/hand_size__balatro_.html
+  Model worst cases:
+    Query: flow worms bits and bops | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worm__disambiguation_
+  TF-IDF baseline best cases:
+    Query: ai piss | relevant rank: 1/2 | relevant page: https://anotherpedia.com/html/ai_piss_filter
+    Query: anon snaptic | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/anon__snaptic_
+    Query: balatro hand size | relevant rank: 1/1 | relevant page: https://anotherpedia.com/html/hand_size__balatro_.html
+  TF-IDF baseline worst cases:
+    Query: liquid ethylene mekanism | relevant rank: 3/3 | top page: https://anotherpedia.com/html/ethylene__mekanism_
+    Query: doug dimmadagger | relevant rank: 2/2 | top page: https://anotherpedia.com/html/doug_dimmadagger.html
+    Query: flow worm | relevant rank: 2/2 | top page: https://anotherpedia.com/html/flow_worm__bits___blocks_
