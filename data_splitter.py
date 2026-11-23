@@ -5,71 +5,60 @@ import csv
 import random
 from pathlib import Path
 
-
 PROJECT_DIR = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_DIR / "dataset"
 INPUT_FILE = DATA_DIR / "gsc_pages_queries_featured.csv"
-TRAIN_FRACTION = 0.70
-DEV_FRACTION = 0.15
-RUN_SEED = 269
+ROW_FRACTIONS = {"train": 0.70, "dev": 0.15, "test": 0.15}
+LABEL_QUOTAS = {"train": 50, "dev": 100, "test": 100}
+LABEL_COLUMN = "gold label"
+RUN_SEED = 1337
 
+def count_labels(rows):
+    return sum(bool((row.get(LABEL_COLUMN) or "").strip()) for row in rows)
 
 def split_data(input_filename=INPUT_FILE, data_dir=DATA_DIR):
-    input_filename = Path(input_filename)
-    data_dir = Path(data_dir)
+    # Gets rows
     rows_by_query = {}
-
-    with input_filename.open(encoding="utf-8-sig", newline="") as source:
+    with open(input_filename, encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
-        if not reader.fieldnames or "query" not in reader.fieldnames:
-            raise ValueError(f"Input must have a query column: {input_filename}")
-        fieldnames = list(reader.fieldnames)
+        fieldnames = reader.fieldnames
         for row in reader:
-            rows_by_query.setdefault(row.get("query", ""), []).append(row)
-
+            rows_by_query.setdefault(row["query"], []).append(row)
     total_rows = sum(map(len, rows_by_query.values()))
-    if not total_rows:
-        raise ValueError(f"No data rows found in {input_filename}")
 
+    # Shuffle and sort gold-labeled queries first
     queries = sorted(rows_by_query)
     random.Random(RUN_SEED).shuffle(queries)
-    train_cutoff = total_rows * TRAIN_FRACTION
-    dev_cutoff = total_rows * (TRAIN_FRACTION + DEV_FRACTION)
-    splits = {"train": [], "dev": [], "test": []}
-    split_queries = {name: set() for name in splits}
-    rows_so_far = 0
+    queries.sort(key=lambda q: count_labels(rows_by_query[q]) == 0)
 
+    # One list of rows per split: {"train": [], "dev": [], "test": []}
+    splits = {name: [] for name in ROW_FRACTIONS}
+
+    # Add queries to the split
     for query in queries:
-        if rows_so_far < train_cutoff:
-            name = "train"
-        elif rows_so_far < dev_cutoff:
-            name = "dev"
-        else:
-            name = "test"
-        splits[name].extend(rows_by_query[query])
-        split_queries[name].add(query)
-        rows_so_far += len(rows_by_query[query])
+        rows = rows_by_query[query]
 
-    assert not (split_queries["train"] & split_queries["dev"])
-    assert not (split_queries["train"] & split_queries["test"])
-    assert not (split_queries["dev"] & split_queries["test"])
+        # Determines the splits that haven't met their quota
+        under_quota = [n for n in splits if count_labels(splits[n]) < LABEL_QUOTAS[n]]
+        if count_labels(rows) and under_quota:
+            name = under_quota[0]  # Add labeled query to split (dev > train > test)
+        else:  # Add unlabeled query to split (also adds labeled queries after all quotas met)
+            name = max(splits, key=lambda n: total_rows * ROW_FRACTIONS[n] - len(splits[n]))
 
-    data_dir.mkdir(parents=True, exist_ok=True)
+        splits[name].extend(rows)
+
+    # Make new split files
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
     for name, rows in splits.items():
-        output_path = data_dir / f"splits_{name}.csv"
-        with output_path.open("w", encoding="utf-8", newline="") as output:
-            writer = csv.DictWriter(output, fieldnames=fieldnames)
+        with open(Path(data_dir) / f"splits_{name}.csv", "w", encoding="utf-8", newline="") as out:
+            writer = csv.DictWriter(out, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(rows)
 
-    print(f"Total rows: {total_rows} ({len(queries)} unique queries)")
+    # Print results
+    print(f"Total rows: {total_rows} ({len(rows_by_query)} unique queries)")
     for name, rows in splits.items():
-        labeled = sum(bool((row.get("gold label") or "").strip()) for row in rows)
-        print(
-            f"{name}: {len(rows)} rows ({len(rows) / total_rows:.1%}), "
-            f"{len(split_queries[name])} queries, {labeled} labeled"
-        )
-
+        print(f"{name}: {len(rows)} rows ({len(rows) / total_rows:.1%}), {count_labels(rows)} gold-labeled")
 
 if __name__ == "__main__":
     split_data()
