@@ -13,10 +13,13 @@ eval_cutoffs = [5, 10] # NDCG@k values reported during training
 # Imports
 import csv
 import re
+import math
 import random
 import difflib
 import numpy as np
 import lightgbm as lgb
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 # Prevent Google Search Console features being used with fake negatives
@@ -37,6 +40,28 @@ def clean_page(page):
         cleaned += ".html"
     return cleaned
 
+# Character n-grams (with padding) so typos still share most of their pieces
+def char_ngrams(text, n=3):
+    padded = f" {text} "
+    return [padded[i:i + n] for i in range(len(padded) - n + 1)]
+
+# IDF with the same smoothing as the baseline
+def idf(term, doc_freq, doc_count):
+    return math.log((doc_count + 1) / (doc_freq.get(term, 0) + 1)) + 1
+
+# L2-normalized TF-IDF vector (log-scaled term frequency)
+def make_vector(tokens, doc_freq, doc_count):
+    frequencies = Counter(tokens)
+    vector = {term: (1 + math.log(freq)) * idf(term, doc_freq, doc_count)
+              for term, freq in frequencies.items()}
+    norm = math.sqrt(sum(weight * weight for weight in vector.values()))
+    return {term: weight / norm for term, weight in vector.items()} if norm else {}
+
+def cosine(left, right):
+    if (len(left) > len(right)):
+        left, right = right, left
+    return sum(weight * right.get(term, 0.0) for term, weight in left.items())
+
 # Get data from the Anotherpedia CSV
 pages = {}
 
@@ -54,7 +79,35 @@ with open(path_to_data + "/anotherpedia_page_data.csv", mode="r", encoding="utf-
         }
 
 all_page_keys = list(pages.keys())
-print(f"Total pages loaded: {len(pages)}")
+page_count = len(pages)
+print(f"Total pages loaded: {page_count}")
+
+# Build the TF-IDF statistics over the whole article corpus
+# Three views: title x3 + content (same as baseline.py), title only, title character 3-grams
+full_tokens = {key: tokenize((page["title"] + " ") * 3 + page["content"]) for key, page in pages.items()}
+title_tokens_list = {key: tokenize(page["title"]) for key, page in pages.items()}
+title_chars = {key: char_ngrams(page["title"]) for key, page in pages.items()}
+
+full_df = Counter(token for tokens in full_tokens.values() for token in set(tokens))
+title_df = Counter(token for tokens in title_tokens_list.values() for token in set(tokens))
+char_df = Counter(gram for grams in title_chars.values() for gram in set(grams))
+
+for key, page in pages.items():
+    page["vec_full"] = make_vector(full_tokens[key], full_df, page_count)
+    page["vec_title"] = make_vector(title_tokens_list[key], title_df, page_count)
+    page["vec_char"] = make_vector(title_chars[key], char_df, page_count)
+
+del full_tokens, title_tokens_list, title_chars # Free memory, only the vectors are needed
+
+# Query vectors are reused for every candidate of the same query, so cache them
+@lru_cache(maxsize=None)
+def query_vectors(query):
+    tokens = tokenize(query)
+    return (
+        make_vector(tokens, full_df, page_count),
+        make_vector(tokens, title_df, page_count),
+        make_vector(char_ngrams(query), char_df, page_count),
+    )
 
 # Turn one query-article pair into numeric features
 feature_names = [
@@ -66,6 +119,11 @@ feature_names = [
     "content_token_overlap",
     "title_jaccard",
     "query_length",
+    "tfidf_cosine",
+    "tfidf_title_cosine",
+    "char_tfidf_title_cosine",
+    "idf_title_overlap",
+    "idf_content_overlap",
 ]
 if use_gsc_features: feature_names += ["impressions", "position"]
 
@@ -88,14 +146,27 @@ def build_features(entry, page):
     union = len(query_tokens | page["title_tokens"])
     title_jaccard = len(query_tokens & page["title_tokens"]) / union if (union > 0) else 0
 
+    # TF-IDF cosine similarities (the baseline's score plus title-only and typo-tolerant versions)
+    query_full, query_title, query_char = query_vectors(query)
+    tfidf_cosine = cosine(query_full, page["vec_full"])
+    tfidf_title_cosine = cosine(query_title, page["vec_title"])
+    char_tfidf_title_cosine = cosine(query_char, page["vec_char"])
+
+    # IDF-weighted overlap: matching a rare query word counts more than matching a common one
+    query_idf_total = sum(idf(t, full_df, page_count) for t in query_tokens) or 1.0
+    idf_title_overlap = sum(idf(t, full_df, page_count) for t in query_tokens & page["title_tokens"]) / query_idf_total
+    idf_content_overlap = sum(idf(t, full_df, page_count) for t in query_tokens & page["content_tokens"]) / query_idf_total
+
     features = [query_in_title, title_in_query, query_in_content, title_similarity,
-                title_overlap, content_overlap, title_jaccard, len(query_tokens)]
+                title_overlap, content_overlap, title_jaccard, len(query_tokens),
+                tfidf_cosine, tfidf_title_cosine, char_tfidf_title_cosine,
+                idf_title_overlap, idf_content_overlap]
 
     if use_gsc_features:
         features += [entry["impressions"], entry["position"]]
 
     return features
-
+# Load a split into query-grouped arrays
 # Load a split into query-grouped arrays
 def load_split(name):
     groups = {} # query -> list of candidate entries
@@ -144,6 +215,7 @@ def load_split(name):
     y_train = [] # Gold if present, otherwise 1 if clicked (used for training)
     y_gold = [] # Gold label only (blank = 0)
     y_click = [] # 1 if the page got clicks
+    y_impr = [] # 1 if the page has impressions (any real dataset pair), 0 for sampled negatives
     group_sizes = []
     group_has_gold = []
 
@@ -152,9 +224,11 @@ def load_split(name):
             X.append(build_features(entry, pages[entry["page_key"]]))
 
             click_label = 1 if (entry["clicks"] > 0) else 0
+            impr_label = 1 if (entry["impressions"] > 0) else 0
             gold_label = entry["gold"] if (entry["gold"] is not None) else 0
 
             y_click.append(click_label)
+            y_impr.append(impr_label)
             y_gold.append(min(gold_label, max_label))
             y_train.append(min(entry["gold"], max_label) if (entry["gold"] is not None) else click_label)
 
@@ -167,6 +241,7 @@ def load_split(name):
         "y_train": np.array(y_train),
         "y_gold": np.array(y_gold),
         "y_click": np.array(y_click),
+        "y_impr": np.array(y_impr),
         "groups": group_sizes,
         "has_gold": group_has_gold,
     }
@@ -212,7 +287,7 @@ def evaluate_split(model, data, split_name):
     no_gold = [not g for g in has_gold]
 
     evaluate(scores, data["y_gold"], data["groups"], has_gold, f"{split_name} [gold-labeled queries, gold labels]")
-    evaluate(scores, data["y_click"], data["groups"], no_gold, f"{split_name} [non-gold queries, clicks > 0]")
+    evaluate(scores, data["y_impr"], data["groups"], no_gold, f"{split_name} [non-gold queries, impressions > 0]")
 
 def save_ranked_predictions(model, split_name):
     """Save model scores for original split rows for side-by-side evaluation."""
@@ -275,8 +350,8 @@ test = load_split("test")
 model = lgb.LGBMRanker(
     objective="lambdarank",
     n_estimators=300,
-    learning_rate=0.05,
-    num_leaves=15,
+    learning_rate=0.01,
+    num_leaves=5,
     min_child_samples=5,
     random_state=random_seed,
     verbose=-1,

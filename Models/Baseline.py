@@ -175,16 +175,15 @@ def evaluate(rows, label_field, include_queries=None, min_group_size=1):
 
 
 def print_split_metrics(rows, split_name):
-    """Evaluate gold-labeled queries and clicks on the remaining queries."""
+    """Evaluate gold-labeled queries on gold labels and the remaining queries on impressions."""
+    all_queries = {row.get("query", "").lower().strip() for row in rows}
     gold_queries = {
         row.get("query", "").lower().strip()
         for row in rows if has_positive_gold(row)
     }
     gold_metrics = evaluate(rows, "gold label", include_queries=gold_queries)
-    click_metrics = evaluate(rows, "clicks", include_queries=set(
-        row.get("query", "").lower().strip() for row in rows
-    ) - gold_queries)
-    for name, metrics in (("gold labels", gold_metrics), ("clicks", click_metrics)):
+    impression_metrics = evaluate(rows, "impressions", include_queries=all_queries - gold_queries)
+    for name, metrics in (("gold labels", gold_metrics), ("impressions > 0", impression_metrics)):
         if metrics:
             print(f"{split_name} [{name}]: MRR = {metrics['MRR']:.4f} | "
                   f"MAP = {metrics['MAP']:.4f} | Scored queries = {metrics['queries']}")
