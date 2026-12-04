@@ -1,5 +1,3 @@
-# Copyright Alexander Shapiro 2026
-
 """A TF-IDF retrieval baseline for the Anotherpedia ranking project.
 
 Each split contains only pages that appeared for a query in Google Search
@@ -14,6 +12,10 @@ import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
+import random
+
+NEGATIVES_PER_QUERY = 20
+RANDOM_SEED = 42
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -176,7 +178,7 @@ def print_split_metrics(rows, split_name):
     """Evaluate gold-labeled queries and clicks on the remaining queries."""
     gold_queries = {
         row.get("query", "").lower().strip()
-        for row in rows if (row.get("gold label") or "").strip()
+        for row in rows if has_positive_gold(row)
     }
     gold_metrics = evaluate(rows, "gold label", include_queries=gold_queries)
     click_metrics = evaluate(rows, "clicks", include_queries=set(
@@ -190,12 +192,48 @@ def print_split_metrics(rows, split_name):
             print(f"{split_name} [{name}]: no scorable queries")
 
 
+def has_positive_gold(row):
+    """Match model.py: a query counts as gold-labeled only if a label is > 0."""
+    try:
+        return float((row.get("gold label") or "").strip() or 0) > 0
+    except ValueError:
+        return False
+
+
+def add_random_negatives(rows, all_page_keys, rng, count=NEGATIVES_PER_QUERY):
+    """Pad each query with random articles, replicating model.py's sampling."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row.get("query", "").lower().strip(), []).append(row)
+
+    padded = list(rows)  # real rows first, so tied scores favor them like in model.py
+    for query, entries in groups.items():
+        existing = {clean_page(e["page"]) for e in entries}
+        added = 0
+        while added < count:
+            candidate = rng.choice(all_page_keys)
+            if candidate in existing:
+                continue
+            existing.add(candidate)
+            padded.append({
+                "query": query, "page": candidate, "clicks": "0",
+                "gold label": "", "impressions": "0", "position": "0",
+                "sampled_negative": "1",
+            })
+            added += 1
+    return padded
+    
+
 def run_baseline(page_filename=PAGE_FILE, split_names=("test",), output_filename=OUTPUT_FILE):
-    """Load articles and splits, rank their candidates, and save the results."""
+    """Load articles and splits, pad with random negatives, rank, and save."""
     articles, page_vectors, document_frequency = load_articles(page_filename)
     print(f"Total pages loaded: {len(articles)}")
+    all_page_keys = list(articles.keys())
+    rng = random.Random(RANDOM_SEED)
     all_ranked = []
-    for split_name in split_names:
+
+    # Always walk splits in model.py's order so the shared RNG yields identical negatives.
+    for split_name in DEFAULT_SPLITS:
         input_filename = DATA_DIR / f"splits_{split_name}.csv"
         with input_filename.open(encoding="utf-8-sig", newline="") as source:
             reader = csv.DictReader(source)
@@ -206,16 +244,23 @@ def run_baseline(page_filename=PAGE_FILE, split_names=("test",), output_filename
 
         usable_rows = [row for row in rows if clean_page(row["page"]) in articles]
         skipped = len(rows) - len(usable_rows)
-        ranked_rows = rank_rows(usable_rows, articles, page_vectors, document_frequency)
+        for row in usable_rows:
+            row["sampled_negative"] = "0"
+        padded_rows = add_random_negatives(usable_rows, all_page_keys, rng)
+
+        if split_name not in split_names:
+            continue
+
+        ranked_rows = rank_rows(padded_rows, articles, page_vectors, document_frequency)
         for row in ranked_rows:
             row["split"] = split_name
         all_ranked.extend(ranked_rows)
-        query_count = len({row["query"].lower().strip() for row in usable_rows})
+
+        query_count = len({row["query"].lower().strip() for row in padded_rows})
         labeled_queries = {
-            row["query"].lower().strip() for row in usable_rows
-            if (row.get("gold label") or "").strip()
+            row["query"].lower().strip() for row in padded_rows if has_positive_gold(row)
         }
-        print(f"{split_name}: {len(usable_rows)} candidates, {query_count} queries, "
+        print(f"{split_name}: {len(padded_rows)} candidates, {query_count} queries, "
               f"{len(labeled_queries)} with gold labels, {skipped} skipped (page not found)")
         print_split_metrics(ranked_rows, split_name.title())
 
@@ -226,7 +271,7 @@ def run_baseline(page_filename=PAGE_FILE, split_names=("test",), output_filename
         writer = csv.DictWriter(output, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(all_ranked)
-    print(f"\n--- Results ---")
+    print("\n--- Results ---")
     print(f"Ranked {len(all_ranked)} candidates with the fixed TF-IDF baseline.")
     print(f"Saved ranked candidates to {output_filename}")
 
